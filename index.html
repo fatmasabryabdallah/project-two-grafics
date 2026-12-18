@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>محاكاة شارع وجراج سيارات واقعي - WebGL</title>
+  <style>
+    *{box-sizing:border-box;user-select:none}
+    body{margin:0;padding:8px;background:#111827;color:#f1f5f9;font-family:"Segoe UI",Tahoma,Arial,sans-serif;text-align:center}
+    h2{margin:0;font-size:16px;line-height:20px;color:#f8fafc}
+    .sub{margin:0 0 6px;font-size:11px;line-height:14px;color:#94a3b8}
+    .wrapper{max-width:710px;margin:auto;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:10px;box-shadow:0 18px 40px #0008}
+    .canvas-box{position:relative;border-radius:12px;overflow:hidden;border:1px solid #475569;background:#93b5d1}
+    canvas{display:block;width:100%;height:260px;min-height:260px;touch-action:none;cursor:grab}
+    canvas:active{cursor:grabbing}
+    .hud{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:10px;padding:9px 14px;background:#0f172a;border-radius:10px;font-size:13px;color:#e2e8f0}
+    .drive-pad{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;margin-top:12px;padding:10px;background:#0f172a;border-radius:12px;border:1px solid #334155}
+    .pad-title{width:100%;font-size:12.5px;color:#94a3b8;margin-bottom:2px}
+    .garage-bar{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:10px}
+    button{border:0;border-radius:9px;padding:9px 14px;font-family:inherit;font-size:13px;font-weight:700;color:#fff;background:#3b82f6;cursor:pointer;transition:.08s}
+    button:hover{filter:brightness(1.1)}
+    button:active{transform:scale(.96)}
+    .btn-drive{background:#0284c7;min-width:105px}
+    .btn-brake{background:#dc2626;min-width:95px}
+    .btn-green{background:#059669}
+    .btn-amber{background:#d97706}
+    .btn-slate{background:#475569}
+    .note{margin-top:8px;font-size:12px;color:#94a3b8}
+    @media(max-width:620px){body{padding:8px}.wrapper{padding:8px}.sub{font-size:12px}canvas{height:58vh;min-height:300px}.btn-drive{min-width:90px;padding:9px 10px}}
+  </style>
+</head>
+<body>
+  <h2>محاكاة شارع وجراج سيارات واقعي — WebGL</h2>
+  <p class="sub">خامات أسفلت وخرسانة ومعدن واقعية، حركة قيادة حقيقية وتوجيه للعجل، وبوابات جراج</p>
+  <div class="wrapper">
+    <div class="canvas-box"><canvas id="glcanvas"></canvas></div>
+    <div class="hud">
+      <div id="hudStatus">الحالة: جاهز للقيادة</div>
+      <div id="hudSpeed">السرعة: 0 كم/س</div>
+      <div id="hudCam">الكاميرا: منظور الشارع</div>
+    </div>
+    <div class="drive-pad">
+      <div class="pad-title">التحكم المباشر بالسيارة (اضغطي باستمرار أو استخدمي الأسهم)</div>
+      <button class="btn-drive" data-control="up">▲ للأمام</button>
+      <button class="btn-drive" data-control="down">▼ للخلف</button>
+      <button class="btn-drive" data-control="left">↶ لف شمال</button>
+      <button class="btn-drive" data-control="right">↷ لف يمين</button>
+      <button class="btn-brake" id="brake">■ توقف</button>
+    </div>
+    <div class="garage-bar">
+      <button class="btn-green" id="entryGate">بوابة الدخول (فتح/غلق)</button>
+      <button class="btn-amber" id="exitGate">بوابة الخروج (فتح/غلق)</button>
+      <button class="btn-green" id="autoPark">ركن تلقائي للجراج</button>
+      <button class="btn-slate" id="switchCamera">تبديل الكاميرا</button>
+      <button class="btn-slate" id="resetWorld">إعادة ضبط</button>
+    </div>
+    <div class="note">اسحبي بالماوس لتغيير زاوية النظر • عجلة الماوس للتكبير والتصغير • الأسهم (↑ ↓ ← →) للقيادة من الكيبورد</div>
+  </div>
+
+  <script>
+  "use strict";
+  const canvas=document.getElementById("glcanvas");
+  const gl=canvas.getContext("webgl",{antialias:true,alpha:false});
+  const hudStatus=document.getElementById("hudStatus"),hudSpeed=document.getElementById("hudSpeed"),hudCam=document.getElementById("hudCam");
+  if(!gl){hudStatus.textContent="المتصفح لا يدعم WebGL";throw new Error("WebGL unavailable")}
+
+  const vs=`attribute vec3 aPos;attribute vec3 aNorm;attribute vec2 aUV;uniform mat4 uModel,uView,uProj;varying vec3 vPos,vNorm;varying vec2 vUV;void main(){vec4 p=uModel*vec4(aPos,1.);vPos=p.xyz;vNorm=normalize(mat3(uModel)*aNorm);vUV=aUV;gl_Position=uProj*uView*p;}`;
+  const fs=`precision mediump float;uniform sampler2D uTex;uniform float uUseTex,uShin,uSpec,uEmit;uniform vec4 uColor;uniform vec3 uCam;varying vec3 vPos,vNorm;varying vec2 vUV;void main(){vec3 N=normalize(vNorm),V=normalize(uCam-vPos),L=normalize(vec3(.42,.82,.38)),H=normalize(L+V);float d=max(dot(N,L),0.),s=pow(max(dot(N,H),0.),uShin)*uSpec;vec4 t=texture2D(uTex,vUV);vec3 a=mix(uColor.rgb,uColor.rgb*t.rgb,uUseTex);vec3 lit=a*(.42+d*.62+uEmit)+vec3(1.,.98,.93)*s;float fog=clamp((length(uCam-vPos)-14.)/24.,0.,.65);gl_FragColor=vec4(mix(lit,vec3(.76,.83,.90),fog),uColor.a*mix(1.,t.a,uUseTex));}`;
+  function shader(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s}
+  const prog=gl.createProgram();gl.attachShader(prog,shader(gl.VERTEX_SHADER,vs));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(prog);if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));gl.useProgram(prog);
+  const loc={pos:gl.getAttribLocation(prog,"aPos"),norm:gl.getAttribLocation(prog,"aNorm"),uv:gl.getAttribLocation(prog,"aUV")};
+  const uni={};
+  ["Model","View","Proj","Tex","UseTex","Color","Cam","Shin","Spec","Emit"].forEach(n=>uni[n]=gl.getUniformLocation(prog,"u"+n));
+
+  function texture(base,noise,count){const c=document.createElement("canvas");c.width=c.height=256;const x=c.getContext("2d");x.fillStyle=base;x.fillRect(0,0,256,256);for(let i=0;i<count;i++){const v=110+Math.random()*noise;x.fillStyle=`rgb(${v},${v},${v+3})`;x.fillRect(Math.random()*256,Math.random()*256,2,2)}const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,c);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);return t}
+  const asphalt=texture("#8c9199",28,3500),concrete=texture("#d8dce2",24,2500);
+
+  function id(){return[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}
+  function mul(a,b){const o=[];for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o}
+  function tr(x,y,z){const m=id();m[12]=x;m[13]=y;m[14]=z;return m}
+  function sc(x,y,z){const m=id();m[0]=x;m[5]=y;m[10]=z;return m}
+  function rx(a){const c=Math.cos(a),s=Math.sin(a);return[1,0,0,0,0,c,s,0,0,-s,c,0,0,0,0,1]}
+  function ry(a){const c=Math.cos(a),s=Math.sin(a);return[c,0,-s,0,0,1,0,0,s,0,c,0,0,0,0,1]}
+  function rz(a){const c=Math.cos(a),s=Math.sin(a);return[c,s,0,0,-s,c,0,0,0,0,1,0,0,0,0,1]}
+  function sub(a,b){return[a[0]-b[0],a[1]-b[1],a[2]-b[2]]}
+  function dot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+  function cross(a,b){return[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+  function norm(v){const l=Math.hypot(...v)||1;return v.map(n=>n/l)}
+  function look(eye,at,up){const z=norm(sub(eye,at)),x=norm(cross(up,z)),y=cross(z,x);return[x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dot(x,eye),-dot(y,eye),-dot(z,eye),1]}
+  function proj(fov,a,n,f){const q=1/Math.tan(fov*.5),nf=1/(n-f);return[q/a,0,0,0,0,q,0,0,0,0,(f+n)*nf,-1,0,0,2*f*n*nf,0]}
+
+  function geoBox(){const v=[],faces=[[-1,-1,1,1,-1,1,1,1,1,-1,1,1,0,0,1],[1,-1,-1,-1,-1,-1,-1,1,-1,1,1,-1,0,0,-1],[-1,1,1,1,1,1,1,1,-1,-1,1,-1,0,1,0],[-1,-1,-1,1,-1,-1,1,-1,1,-1,-1,1,0,-1,0],[1,-1,1,1,-1,-1,1,1,-1,1,1,1,1,0,0],[-1,-1,-1,-1,-1,1,-1,1,1,-1,1,-1,-1,0,0]],uv=[[0,0],[1,0],[1,1],[0,1]];for(const f of faces)for(const k of[0,1,2,0,2,3]){const i=k*3,v0=f[i],v1=f[i+1],v2=f[i+2];v.push(v0,v1,v2,f[12],f[13],f[14],...uv[k])}const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(v),gl.STATIC_DRAW);return{b,n:v.length/8}}
+  function geoCylinder(seg=24){const v=[];for(let i=0;i<seg;i++){const a=i/seg*Math.PI*2,b=(i+1)/seg*Math.PI*2,x0=Math.cos(a),y0=Math.sin(a),x1=Math.cos(b),y1=Math.sin(b),u0=i/seg,u1=(i+1)/seg;v.push(x0,y0,-1,x0,y0,0,u0,0,x1,y1,-1,x1,y1,0,u1,0,x1,y1,1,x1,y1,0,u1,1,x0,y0,-1,x0,y0,0,u0,0,x1,y1,1,x1,y1,0,u1,1,x0,y0,1,x0,y0,0,u0,1);v.push(0,0,1,0,0,1,.5,.5,x0,y0,1,0,0,1,x0*.5+.5,y0*.5+.5,x1,y1,1,0,0,1,x1*.5+.5,y1*.5+.5);v.push(0,0,-1,0,0,-1,.5,.5,x1,y1,-1,0,0,-1,x1*.5+.5,y1*.5+.5,x0,y0,-1,0,0,-1,x0*.5+.5,y0*.5+.5)}const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(v),gl.STATIC_DRAW);return{b,n:v.length/8}}
+  function geoSphere(lat=12,lon=18){const v=[];for(let i=0;i<lat;i++)for(let j=0;j<lon;j++){const t=i/lat*Math.PI,t2=(i+1)/lat*Math.PI,p=j/lon*Math.PI*2,p2=(j+1)/lon*Math.PI*2,pts=[[Math.sin(t)*Math.cos(p),Math.cos(t),Math.sin(t)*Math.sin(p)],[Math.sin(t2)*Math.cos(p),Math.cos(t2),Math.sin(t2)*Math.sin(p)],[Math.sin(t2)*Math.cos(p2),Math.cos(t2),Math.sin(t2)*Math.sin(p2)],[Math.sin(t)*Math.cos(p2),Math.cos(t),Math.sin(t)*Math.sin(p2)]];for(const k of[0,1,2,0,2,3]){const q=pts[k];v.push(...q,...norm(q),.5,.5)}}const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(v),gl.STATIC_DRAW);return{b,n:v.length/8}}
+  const box=geoBox(),cyl=geoCylinder(),sph=geoSphere();
+
+  function part(g,parent,pos,rot,scale,m){let x=mul(parent,tr(...pos));if(rot)x=mul(x,rot);x=mul(x,sc(...scale));gl.uniformMatrix4fv(uni.Model,false,new Float32Array(x));gl.uniform4fv(uni.Color,new Float32Array(m.c));gl.uniform1f(uni.Shin,m.s||30);gl.uniform1f(uni.Spec,m.p||.2);gl.uniform1f(uni.Emit,m.e||0);if(m.t){gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,m.t);gl.uniform1i(uni.Tex,0);gl.uniform1f(uni.UseTex,1)}else gl.uniform1f(uni.UseTex,0);gl.bindBuffer(gl.ARRAY_BUFFER,g.b);gl.vertexAttribPointer(loc.pos,3,gl.FLOAT,false,32,0);gl.enableVertexAttribArray(loc.pos);gl.vertexAttribPointer(loc.norm,3,gl.FLOAT,false,32,12);gl.enableVertexAttribArray(loc.norm);gl.vertexAttribPointer(loc.uv,2,gl.FLOAT,false,32,24);gl.enableVertexAttribArray(loc.uv);gl.drawArrays(gl.TRIANGLES,0,g.n)}
+
+  const M={
+    road:{c:[.85,.87,.9,1],t:asphalt,s:10,p:.06},side:{c:[.92,.93,.95,1],t:concrete,s:14,p:.08},wall:{c:[.88,.9,.93,1],t:concrete,s:18,p:.1},
+    grass:{c:[.24,.44,.25,1]},foliage:{c:[.2,.42,.22,1]},trunk:{c:[.36,.25,.18,1]},white:{c:[.95,.96,.98,1]},yellow:{c:[.92,.74,.2,1]},
+    dark:{c:[.2,.23,.28,1],s:60,p:.45},red:{c:[.82,.18,.22,1]},green:{c:[.1,.85,.45,1],e:.55},tire:{c:[.11,.12,.14,1]},
+    rim:{c:[.84,.87,.91,1],s:95,p:.75},glass:{c:[.32,.48,.62,.78],s:120,p:.9},lamp:{c:[1,.96,.8,1],e:.45},tail:{c:[.92,.14,.18,1],e:.35},
+    silver:{c:[.74,.77,.81,1],s:110,p:.85},charcoal:{c:[.22,.25,.3,1],s:105,p:.8},burgundy:{c:[.56,.15,.2,1],s:110,p:.85}
+  };
+
+  const player={x:-6.2,z:1.05,yaw:0,speed:0,steer:0,wheel:0,auto:false,phase:0};
+  const parked=[{x:-2,z:-2.25,yaw:Math.PI/2,m:M.burgundy},{x:2,z:-2.25,yaw:Math.PI/2,m:M.charcoal}];
+  const keys={up:false,down:false,left:false,right:false};
+  let camYaw=-.72,camPitch=.72,camDist=12.5,camMode=0,entry=0,exit=0,entryT=0,exitT=0;
+  function status(t){if(t)hudStatus.textContent="الحالة: "+t;hudSpeed.textContent="السرعة: "+Math.round(Math.abs(player.speed)*115)+" كم/س";hudCam.textContent="الكاميرا: "+["منظور الشارع","منظور علوي","كاميرا متابعة"][camMode]}
+  function reset(){Object.assign(player,{x:-6.2,z:1.05,yaw:0,speed:0,steer:0,wheel:0,auto:false,phase:0});entry=exit=entryT=exitT=0;camMode=0;camYaw=-.72;camPitch=.72;camDist=12.5;status("تمت إعادة الضبط")}
+  function brake(){player.auto=false;player.speed=0;player.steer=0;status("توقف تام")}
+  function toggleGate(n){if(n==="entry"){entryT=entryT>.2?0:Math.PI/2.2;status(entryT>.2?"بوابة الدخول مفتوحة":"بوابة الدخول مغلقة")}else{exitT=exitT>.2?0:Math.PI/2.2;status(exitT>.2?"بوابة الخروج مفتوحة":"بوابة الخروج مغلقة")}}
+  function autoPark(){Object.assign(player,{x:-4.8,z:1.05,yaw:0,speed:0,steer:0,auto:true,phase:0});status("وضع الركن التلقائي للخانة الوسطى")}
+  function camera(){camMode=(camMode+1)%3;status()}
+
+  document.querySelectorAll("[data-control]").forEach(b=>{
+    const d=b.dataset.control;
+    b.addPointerCapture?.(1);
+    b.addEventListener("pointerdown",e=>{e.preventEventDefault?.();player.auto=false;keys[d]=true;b.setPointerCapture?.(e.pointerId)});
+    ["pointerup","pointerleave","pointercancel"].forEach(n=>b.addEventListener(n,()=>keys[d]=false));
+  });
+  document.getElementById("brake").onclick=brake;
+  document.getElementById("entryGate").onclick=()=>toggleGate("entry");
+  document.getElementById("exitGate").onclick=()=>toggleGate("exit");
+  document.getElementById("autoPark").onclick=autoPark;
+  document.getElementById("switchCamera").onclick=camera;
+  document.getElementById("resetWorld").onclick=reset;
+  const map={ArrowUp:"up",ArrowDown:"down",ArrowLeft:"left",ArrowRight:"right"};
+  document.addEventListener("keydown",e=>{if(map[e.key]){e.preventDefault();player.auto=false;keys[map[e.key]]=true}});
+  document.addEventListener("keyup",e=>{if(map[e.key]){e.preventDefault();keys[map[e.key]]=false}});
+
+  function car(parent,c,m){
+    const y=mul(parent,tr(c.x,.14,c.z)),r=mul(y,ry(c.yaw));
+    part(box,r,[0,.30,0],null,[1.05,.30,.48],m);part(box,r,[-.10,.62,0],null,[.58,.24,.42],m);part(box,r,[-.12,.66,0],null,[.48,.16,.44],M.glass);
+    part(box,r,[.97,.30,.34],null,[.08,.10,.09],M.lamp);part(box,r,[.97,.30,-.34],null,[.08,.10,.09],M.lamp);
+    part(box,r,[-.98,.30,.34],null,[.07,.10,.09],M.tail);part(box,r,[-.98,.30,-.34],null,[.07,.10,.09],M.tail);
+    for(const x of[-.68,.68])for(const z of[-.50,.50]){part(cyl,r,[x,.20,z],rz(c.wheel||0),[.24,.24,.16],M.tire);part(cyl,r,[x,.20,z],rz(c.wheel||0),[.13,.13,.17],M.rim)}
+  }
+  function gate(parent,x,z,a,open){
+    const g=mul(parent,tr(x,.05,z));part(box,g,[0,.55,0],null,[.12,.55,.12],M.dark);part(box,g,[0,.95,0],null,[.18,.12,.18],M.dark);
+    const arm=mul(g,tr(0,.92,0));part(box,arm,[.95,0,0],ry(a),[1.15,.09,.09],open?M.green:M.red);
+  }
+  function cone(parent,x,z){
+    const base=mul(parent,tr(x,0,z));
+    part(box,base,[0,.06,0],null,[.22,.06,.22],M.dark);
+    const turn=rx(Math.PI/2);
+    part(cyl,base,[0,.17,0],turn,[.14,.14,.12],M.white);
+    part(cyl,base,[0,.31,0],turn,[.11,.11,.12],M.red);
+    part(cyl,base,[0,.45,0],turn,[.08,.08,.12],M.white);
+  }
+  function world(){
+    const root=id();
+    part(box,root,[0,-.55,0],null,[11,.35,9],M.grass);
+    part(box,root,[0,-.18,0],null,[9.5,.18,7.5],M.road);part(box,root,[0,.02,4.55],null,[9.5,.10,.55],M.side);part(box,root,[0,.02,-4.55],null,[9.5,.10,.55],M.side);
+    for(const x of[-5.4,5.4])for(const z of[-3.45,3.45])part(box,root,[x,.62,z],null,[.09,.62,.09],M.dark);
+    part(box,root,[0,1.18,-3.45],null,[5.40,.07,.07],M.dark);
+    part(box,root,[0,1.18,3.45],null,[5.40,.07,.07],M.dark);
+    for(const x of[-4.8,-2.4,0,2.4,4.8])part(box,root,[x,.01,0],null,[.03,.012,1.45],M.white);
+    part(box,root,[0,.015,2.95],null,[7.8,.014,.035],M.yellow);part(box,root,[0,.015,-2.95],null,[7.8,.014,.035],M.yellow);
+    for(const x of[-3.6,-1.2,1.2,3.6])part(box,root,[x,.16,2.55],null,[.09,.16,.09],M.yellow);
+    gate(root,4.45,2.75,entry,entryT>.2);gate(root,4.45,-2.75,exit,exitT>.2);
+    for(const z of[-4.8,-2.8,-.8]){part(box,root,[7.8,.65,z],null,[.14,.65,.14],M.trunk);part(sph,root,[7.8,1.55,z],null,[.62,.72,.62],M.foliage)}
+    cone(root,-5.5,3.45);cone(root,4.55,-3.45);
+    car(root,player,M.silver);parked.forEach(c=>car(root,c,c.m));
+  }
+
+  function update(){
+    entry+=(entryT-entry)*.08;exit+=(exitT-exit)*.08;
+    if(player.auto){
+      if(player.phase===0){if(player.x<-.7)player.speed+=.012;else{player.speed*=.72;player.phase=1}}
+      else if(player.phase===1){const d=Math.PI/2-player.yaw;if(Math.abs(d)>.035){player.yaw+=Math.sign(d)*.035;player.speed*=.85}else{player.yaw=Math.PI/2;player.phase=2}}
+      else{if(player.z>.05)player.speed+=.011;else{player.speed*=.65;if(Math.abs(player.speed)<.002){player.speed=0;player.auto=false;status("تم الركن في الخانة الوسطى")}}}
+    }else{
+      const a=keys.up,r=keys.down;if(a)player.speed+=.012;if(r)player.speed-=.009;if(!a&&!r)player.speed*=.965;player.speed=Math.max(-.09,Math.min(.18,player.speed));
+      const turn=(keys.left?1:0)-(keys.right?1:0);player.steer+=(turn*.055-player.steer)*.18;
+      if(Math.abs(player.speed)>.006)player.yaw+=player.steer*Math.min(Math.abs(player.speed),.12)*.65;
+      else if(turn)player.yaw+=turn*.018;
+    }
+    player.x+=Math.cos(player.yaw)*player.speed;player.z-=Math.sin(player.yaw)*player.speed;player.wheel+=player.speed*1.8;
+    player.x=Math.max(-7.2,Math.min(7.2,player.x));player.z=Math.max(-4.5,Math.min(4.5,player.z));status();
+  }
+  function resize(){const d=Math.min(devicePixelRatio||1,2),w=Math.max(1,canvas.clientWidth*d|0),h=Math.max(1,canvas.clientHeight*d|0);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}gl.viewport(0,0,w,h)}
+  function render(){
+    resize();update();const target=camMode===0?[0,.45,0]:[player.x,.45,player.z];let eye,at;
+    if(camMode===0){const h=Math.cos(camPitch)*camDist;eye=[target[0]+Math.cos(camYaw)*h,target[1]+Math.sin(camPitch)*camDist,target[2]+Math.sin(camYaw)*h];at=target}
+    else if(camMode===1){eye=[player.x,16,player.z+.01];at=target}
+    else{eye=[player.x-Math.cos(player.yaw)*5.2,3,player.z+Math.sin(player.yaw)*5.2];at=[player.x+Math.cos(player.yaw)*2.2,.55,player.z-Math.sin(player.yaw)*2.2]}
+    gl.clearColor(.57,.70,.82,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.uniformMatrix4fv(uni.View,false,new Float32Array(look(eye,at,[0,1,0])));gl.uniformMatrix4fv(uni.Proj,false,new Float32Array(proj(Math.PI/3.2,canvas.width/canvas.height,.1,80)));gl.uniform3fv(uni.Cam,new Float32Array(eye));world();requestAnimationFrame(render);
+  }
+  let drag=false,last=[0,0];canvas.addEventListener("pointerdown",e=>{drag=true;last=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId)});
+  canvas.addEventListener("pointermove",e=>{if(!drag||camMode!==0)return;camYaw-= (e.clientX-last[0])*.008;camPitch=Math.max(.18,Math.min(1.25,camPitch+(e.clientY-last[1])*.006));last=[e.clientX,e.clientY]});
+  canvas.addEventListener("pointerup",()=>drag=false);canvas.addEventListener("pointercancel",()=>drag=false);
+  canvas.addEventListener("wheel",e=>{e.preventDefault();camDist=Math.max(6.5,Math.min(22,camDist+e.deltaY*.012))},{passive:false});
+  gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);reset();requestAnimationFrame(render);
+  </script>
+</body>
+</html>
